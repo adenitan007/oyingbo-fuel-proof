@@ -95,6 +95,10 @@ td img{width:72px;height:54px;object-fit:cover;border-radius:3px;display:block;c
 .empty{padding:28px;text-align:center;color:var(--muted)}
 .tag{font:600 11px/1 var(--body);letter-spacing:.08em;text-transform:uppercase;border:1px solid currentColor;border-radius:3px;padding:2px 5px;margin-left:6px;white-space:nowrap}
 .tag.ex{color:var(--warn)}.tag.q{color:var(--accent)}
+.late{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:10px}
+.late.on{border:2px solid var(--warn);border-radius:6px;padding:12px}
+.late-note{margin:0;font-size:14px;color:var(--warn);font-weight:600}
+.late input[type=datetime-local]{min-height:44px}
 dialog{border:none;border-radius:6px;padding:0;max-width:min(96vw,1100px);background:#0b1015}
 dialog img{display:block;max-width:100%;max-height:86vh}
 dialog::backdrop{background:rgba(5,8,12,.8)}
@@ -237,6 +241,19 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
         </div>
         <label class="field" id="decNoteBox" hidden><span class="lbl">Reason for decant <span class="hint">(optional)</span></span><input id="decNote" placeholder="e.g. 43040 low before service"></label>
 
+        <div class="late" id="lateBox">
+          <button type="button" class="link" id="lateToggle">Adding photos from an earlier day? Use late entry</button>
+          <div id="lateForm" hidden>
+            <p class="late-note">Late entry is on. The stamp and register will show the real delivery time you enter, marked LATE ENTRY, with today's stamping date and who supplied the photo.</p>
+            <div class="row">
+              <label class="field"><span class="lbl">Actual delivery date &amp; time</span><input type="datetime-local" id="lateAt"></label>
+              <label class="field"><span class="lbl">Photo supplied by</span><input id="lateFrom" placeholder="Name or company"></label>
+            </div>
+            <label class="field"><span class="lbl">Reason</span><input id="lateReason" value="Original photos lost"></label>
+            <div class="msg" id="lateExif"></div>
+            <div><button type="button" class="link" id="lateOff">Turn off late entry</button></div>
+          </div>
+        </div>
         <div class="btns"><button type="submit" class="primary" id="goBtn">Stamp &amp; save</button></div>
         <div class="msg" id="msg" role="status"></div>
         <div class="batch"><span>Today: <b id="todayTxt">—</b></span></div>
@@ -346,7 +363,7 @@ function setMode(m){
   setChip("litre",dec?DEC_LITRES[0]:DEL_LITRES[1]);
   $("meterBox").hidden=dec;$("litres").hidden=true;$("litres").value="";
   $("shotTxt").textContent=photoFile?$("shotTxt").textContent:(dec?"Opens the camera. Get both locomotives or the transfer meter in frame.":"Opens the camera. Get the loco number and the meter reading in frame.");
-  $("goBtn").textContent=dec?"Stamp & save decant":"Stamp & save";
+  $("goBtn").textContent=lateOn?"Stamp & save late entry":dec?"Stamp & save decant":"Stamp & save";
   msg("");
 }
 $("modeDel").addEventListener("click",()=>setMode("delivery"));
@@ -401,7 +418,50 @@ $("photo").addEventListener("change",e=>{
   if(!photoFile)return resetPhoto();
   $("shotBox").classList.add("has");$("shotHead").textContent="Photo ready ✓";
   $("shotTxt").textContent=`Taken ${fmtDate(photoFile.lastModified)} at ${fmtTime(photoFile.lastModified)} · tap to retake`;
+  readLatePhoto();
 });
+
+/* ---------- late entry (photos from an earlier day, supplied by someone else) ---------- */
+let lateOn=false,lateExif="";
+function exifDate(buf){
+  try{
+    const v=new DataView(buf);if(v.getUint16(0)!==0xFFD8)return "";
+    let o=2;
+    while(o+4<v.byteLength){
+      const m=v.getUint16(o),len=v.getUint16(o+2);
+      if(m===0xFFE1&&v.getUint32(o+4)===0x45786966){
+        const t=o+10,le=v.getUint16(t)===0x4949,g16=a=>v.getUint16(a,le),g32=a=>v.getUint32(a,le);
+        const str=(off,n)=>{let r="";for(let i=0;i<n-1;i++)r+=String.fromCharCode(v.getUint8(t+off+i));return r};
+        const scan=(ifd,want)=>{const n=g16(t+ifd);const out={};for(let i=0;i<n;i++){const e=t+ifd+2+i*12,tag=g16(e);if(want.includes(tag))out[tag]=tag===0x8769?g32(e+8):str(g32(e+8),g32(e+4))}return out};
+        const ifd0=scan(g32(t+4),[0x0132,0x8769]);
+        let d="";if(ifd0[0x8769]){const ex=scan(ifd0[0x8769],[0x9003]);d=ex[0x9003]||""}
+        return d||ifd0[0x0132]||"";
+      }
+      if((m&0xFF00)!==0xFF00)break;o+=2+len;
+    }
+  }catch(e){}
+  return "";
+}
+function exifToLocal(d){const m=/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})/.exec(d||"");return m?`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}`:""}
+function setLate(on){
+  lateOn=on;$("lateForm").hidden=!on;$("lateToggle").hidden=on;$("lateBox").classList.toggle("on",on);
+  $("goBtn").textContent=on?"Stamp & save late entry":(mode==="decant"?"Stamp & save decant":"Stamp & save");
+  if(!on){$("lateExif").textContent="";}
+}
+$("lateToggle").addEventListener("click",()=>{setLate(true);$("lateAt").focus()});
+$("lateOff").addEventListener("click",()=>setLate(false));
+async function readLatePhoto(){
+  lateExif="";if(!photoFile)return;
+  try{lateExif=exifDate(await photoFile.slice(0,262144).arrayBuffer())}catch(e){}
+  const local=exifToLocal(lateExif);
+  if(!lateOn)return;
+  if(local){
+    if(!$("lateAt").value)$("lateAt").value=local;
+    $("lateExif").className="msg ok";$("lateExif").textContent=`This photo's own camera time: ${local.replace("T"," ")}. Check it matches the delivery.`;
+  }else{
+    $("lateExif").className="msg";$("lateExif").textContent="This photo has no camera time inside it (WhatsApp removes it). Enter the delivery date and time yourself.";
+  }
+}
 
 /* ---------- stamping ---------- */
 async function sha(buf){try{const h=await crypto.subtle.digest("SHA-256",buf);return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,"0")).join("").slice(0,16).toUpperCase()}catch(e){return "UNAVAILABLE"}}
@@ -412,26 +472,29 @@ async function stamp(file,r){
   try{await document.fonts.ready}catch(e){}
   const img=await loadImg(file);
   const s=Math.min(1,2000/Math.max(img.naturalWidth,img.naturalHeight));
-  const W=Math.round(img.naturalWidth*s),H=Math.round(img.naturalHeight*s),u=W/1000,P=Math.round(((r.truckMeter?1:0)+(r.locoMeter?1:0)>0?310+34*((r.truckMeter?1:0)+(r.locoMeter?1:0)):310)*u);
+  const dec=isDec(r),late=!!r.lateEntry;
+  const lines=dec
+    ?[[late?"DELIVERED":"DATE",fmtDate(r.capturedAt)],["TIME",fmtTime(r.capturedAt)+" WAT"],["STATION",STATION],["FROM",r.fromLoco],["TO",r.loco],["DONE BY",r.receivedBy||"—"],["WITNESS",r.witness||"—"]]
+    :[[late?"DELIVERED":"DATE",fmtDate(r.capturedAt)],["TIME",fmtTime(r.capturedAt)+" WAT"],["STATION",STATION],["SUPPLIER",r.supplier],["WAYBILL",r.waybill||"—"],["RECEIVED",r.receivedBy||"—"],["WITNESS",r.witness||"—"]];
+  if(r.truckMeter)lines.push(["TRUCK MTR",r.truckMeter]);
+  if(r.locoMeter)lines.push(["LOCO GAUGE",r.locoMeter]);
+  if(late)lines.push(["PHOTO FROM",r.photoSource||"—"]);
+  const W=Math.round(img.naturalWidth*s),H=Math.round(img.naturalHeight*s),u=W/1000,P=Math.round((310+34*Math.max(0,lines.length-7)+(late?28:0))*u);
   const c=document.createElement("canvas");c.width=W;c.height=H+P;const x=c.getContext("2d");
   x.drawImage(img,0,0,W,H);
   x.fillStyle="#101820";x.fillRect(0,H,W,P);
-  const dec=isDec(r);
   const bar=Math.max(4,6*u);x.fillStyle=dec?"#8fb6d6":"#f0a52a";x.fillRect(0,H,W,bar);
   const pd=28*u,top=H+bar;x.textBaseline="top";
   x.fillStyle="#93a1ad";x.font=`600 ${15*u}px Barlow, Arial, sans-serif`;
   fitText(x,"LAMATA · LRMT RED LINE · "+STATION.toUpperCase()+(dec?" · DIESEL DECANT PROOF":" · DIESEL DELIVERY PROOF"),pd,top+18*u,W-2*pd);
+  const off=late?28*u:0;
+  if(late){x.fillStyle="#ef8a5c";x.font=`700 ${17*u}px Barlow, Arial, sans-serif`;fitText(x,`LATE ENTRY · STAMPED ${fmtDate(r.stampedAt).toUpperCase()} FROM A PHOTO SUPPLIED BY ${String(r.photoSource||"").toUpperCase()}`,pd,top+42*u,W-2*pd)}
   const FAM='"Barlow Condensed","Arial Narrow",Arial,sans-serif', colW=W*0.50-pd;
-  x.fillStyle="#ffffff";fitBig(x,dec?`${r.fromLoco} → ${r.loco}`:"LOCO "+r.loco,pd,top+48*u,colW,(dec?80:92)*u,700,FAM);
-  x.fillStyle=dec?"#8fb6d6":"#f0a52a";fitBig(x,isStart(r)?"00 · START READING":num(r.litres)+(dec?" L DECANTED":" LITRES"),pd,top+150*u,colW,64*u,700,FAM);
+  x.fillStyle="#ffffff";fitBig(x,dec?`${r.fromLoco} → ${r.loco}`:"LOCO "+r.loco,pd,top+48*u+off,colW,(dec?80:92)*u,700,FAM);
+  x.fillStyle=dec?"#8fb6d6":"#f0a52a";fitBig(x,isStart(r)?"00 · START READING":num(r.litres)+(dec?" L DECANTED":" LITRES"),pd,top+150*u+off,colW,64*u,700,FAM);
   const cx=W*0.54;
-  const lines=dec
-    ?[["DATE",fmtDate(r.capturedAt)],["TIME",fmtTime(r.capturedAt)+" WAT"],["STATION",STATION],["FROM",r.fromLoco],["TO",r.loco],["DONE BY",r.receivedBy||"—"],["WITNESS",r.witness||"—"]]
-    :[["DATE",fmtDate(r.capturedAt)],["TIME",fmtTime(r.capturedAt)+" WAT"],["STATION",STATION],["SUPPLIER",r.supplier],["WAYBILL",r.waybill||"—"],["RECEIVED",r.receivedBy||"—"],["WITNESS",r.witness||"—"]];
-  if(r.truckMeter)lines.push(["TRUCK MTR",r.truckMeter]);
-  if(r.locoMeter)lines.push(["LOCO GAUGE",r.locoMeter]);
-  const step=(P-80*u)/lines.length;
-  lines.forEach(([k,v],i)=>{const y=top+40*u+i*step;
+  const step=(P-80*u-off)/lines.length;
+  lines.forEach(([k,v],i)=>{const y=top+40*u+off+i*step;
     x.fillStyle="#93a1ad";x.font=`500 ${14*u}px "IBM Plex Mono",Menlo,monospace`;x.fillText(k,cx,y+5*u);
     x.fillStyle="#ffffff";x.font=`600 ${Math.min(24*u,step*0.82)}px Barlow, Arial, sans-serif`;fitText(x,String(v),cx+118*u,y,W-pd-(cx+118*u))});
   x.fillStyle="#6f7d89";x.font=`500 ${13*u}px "IBM Plex Mono",Menlo,monospace`;
@@ -479,18 +542,26 @@ $("f").addEventListener("submit",async e=>{
   const litres=parseFloat(String(chipVal("litre","litres")).replace(/,/g,""));
   const start=!dec&&litres===0;
   if(!(litres>0)&&!start)return msg("Enter the litres as a number, e.g. "+(dec?"500":"3750")+".","err");
+  let lateAt=null;
+  if(lateOn){
+    if(!$("lateAt").value)return msg("Enter the actual delivery date and time for this late entry.","err");
+    lateAt=new Date($("lateAt").value);
+    if(isNaN(lateAt)||lateAt>new Date())return msg("The delivery date and time must be in the past.","err");
+    if(!$("lateFrom").value.trim())return msg("Enter who supplied this photo.","err");
+  }
   const ageH=(Date.now()-(photoFile.lastModified||Date.now()))/36e5;
-  if(ageH>2&&!$("f").dataset.oldOk){$("f").dataset.oldOk="1";return msg(`This photo was taken ${fmtDate(photoFile.lastModified)} ${fmtTime(photoFile.lastModified)}, not just now. It will be marked "Old photo" in the register. Tap Stamp & save again to continue, or retake the photo.`,"err")}
+  if(!lateOn&&ageH>2&&!$("f").dataset.oldOk){$("f").dataset.oldOk="1";return msg(`This photo was taken ${fmtDate(photoFile.lastModified)} ${fmtTime(photoFile.lastModified)}, not just now. It will be marked "Old photo" in the register. Tap Stamp & save again to continue, or retake the photo.`,"err")}
   delete $("f").dataset.oldOk;
   busy=true;$("goBtn").disabled=true;msg("Stamping…");
   try{
-    const captured=new Date(photoFile.lastModified||Date.now()),now=new Date(),l=lagos(captured);
+    const captured=lateAt||new Date(photoFile.lastModified||Date.now()),now=new Date(),l=lagos(captured);
     const fp=await sha(await photoFile.arrayBuffer());
     const tag=dec?`DC-${fromLoco.replace(/[^A-Za-z0-9]/g,"")}-${loco.replace(/[^A-Za-z0-9]/g,"")}`:loco.replace(/[^A-Za-z0-9]/g,"");
     const id=`FD-${String(l.getFullYear()).slice(2)}${pad(l.getMonth()+1)}${pad(l.getDate())}-${pad(l.getHours())}${pad(l.getMinutes())}-${tag}-${Math.random().toString(36).slice(2,5).toUpperCase()}`;
     const notes=dec?[$("decNote").value.trim(),day.notes].filter(Boolean).join(" · "):day.notes;
     const rec={id,type:dec?"decant":"delivery",loco,fromLoco:dec?fromLoco:"",supplier:dec?"":supplierName(day),litres,station:STATION,
       waybill:dec?"":day.waybill,stage:start?"start":"",truckMeter:dec?"":$("truckMeter").value.trim(),locoMeter:dec?"":$("locoMeter").value.trim(),receivedBy:day.receivedBy,witness:day.witness,notes,capturedAt:captured.toISOString(),stampedAt:now.toISOString(),fingerprint:fp};
+    if(lateOn)Object.assign(rec,{lateEntry:true,photoSource:$("lateFrom").value.trim(),lateReason:$("lateReason").value.trim(),exifTime:lateExif,photoFileTime:new Date(photoFile.lastModified||Date.now()).toISOString()});
     let blob;try{blob=await stamp(photoFile,rec)}catch(err){throw new Error("img")}
     if(current)URL.revokeObjectURL(current.url);
     current={blob,url:URL.createObjectURL(blob),rec};
@@ -590,8 +661,8 @@ function render(){
   $("rows").innerHTML=rows.length?rows.map(r=>{
     const src=r.queued?"":`/api/photo/${encodeURIComponent(r.id)}?pin=${encodeURIComponent(PIN)}`;
     const img=src?`<img src="${esc(src)}" alt="Photo ${esc(r.id)}" data-zoom="${esc(src)}" loading="lazy">`:`<div class="thumb0"></div>`;
-    const lagH=(new Date(r.stampedAt||r.capturedAt)-new Date(r.capturedAt))/36e5;
-    const q=(r.queued?'<span class="tag q">Waiting to upload</span>':"")+(lagH>2?`<span class="tag ex" title="Photo was taken ${fmtDate(r.capturedAt)}, stamped ${fmtDate(r.stampedAt)}">Old photo · ${lagH>=48?Math.round(lagH/24)+" days":Math.round(lagH)+" h"}</span>`:"");
+    const lagH=r.lateEntry?0:(new Date(r.stampedAt||r.capturedAt)-new Date(r.capturedAt))/36e5;
+    const q=(r.queued?'<span class="tag q">Waiting to upload</span>':"")+(r.lateEntry?`<span class="tag ex" title="Stamped ${fmtDate(r.stampedAt)} ${fmtTime(r.stampedAt)} · ${esc(r.lateReason||"")}">Late entry · photo from ${esc(r.photoSource||"—")}</span>`:"")+(lagH>2?`<span class="tag ex" title="Photo was taken ${fmtDate(r.capturedAt)}, stamped ${fmtDate(r.stampedAt)}">Old photo · ${lagH>=48?Math.round(lagH/24)+" days":Math.round(lagH)+" h"}</span>`:"");
     const type=isDec(r)?'<span class="type dec">Decant</span>':isStart(r)?'<span class="type del" style="opacity:.7">00 Start</span>':'<span class="type del">Delivery</span>';
     const meters=(r.truckMeter||r.locoMeter)?`<br><span style="font:12px var(--mono);color:var(--muted)">${r.truckMeter?"Truck "+esc(r.truckMeter):""}${r.truckMeter&&r.locoMeter?" · ":""}${r.locoMeter?"Loco "+esc(r.locoMeter):""}</span>`:"";
     const loco=isDec(r)?`<span class="loco">${esc(r.fromLoco)} → ${esc(r.loco)}</span>`:`<span class="loco">${esc(r.loco)}</span>`;
@@ -605,9 +676,9 @@ $("zoomClose").addEventListener("click",()=>$("zoom").close());
 $("zoom").addEventListener("click",e=>{if(e.target===$("zoom"))$("zoom").close()});
 $("csvBtn").addEventListener("click",()=>{
   const {rows,cur}=visibleRows();
-  const head=["Record ID","Type","Date","Time (WAT)","Station","Locomotive (receiving)","From locomotive (decant)","Litres","Truck meter","Loco gauge","Supplier","Waybill","Received / done by","Witnessed by","Remarks","Photo fingerprint","Status"];
+  const head=["Record ID","Type","Date","Time (WAT)","Station","Locomotive (receiving)","From locomotive (decant)","Litres","Truck meter","Loco gauge","Supplier","Waybill","Received / done by","Witnessed by","Remarks","Photo fingerprint","Late entry","Photo supplied by","Late entry reason","Stamped at","Camera time in photo","Status"];
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const lines=[head.map(q).join(","),...rows.slice().reverse().map(r=>[r.id,isDec(r)?"Decant":isStart(r)?"00 start reading":"Delivery",fmtDate(r.capturedAt),fmtTime(r.capturedAt),r.station||STATION,r.loco,r.fromLoco||"",r.litres,r.truckMeter||"",r.locoMeter||"",r.supplier||"",r.waybill||"",r.receivedBy,r.witness,r.notes,r.fingerprint,r.queued?"Waiting to upload":"Saved"].map(q).join(","))];
+  const lines=[head.map(q).join(","),...rows.slice().reverse().map(r=>[r.id,isDec(r)?"Decant":isStart(r)?"00 start reading":"Delivery",fmtDate(r.capturedAt),fmtTime(r.capturedAt),r.station||STATION,r.loco,r.fromLoco||"",r.litres,r.truckMeter||"",r.locoMeter||"",r.supplier||"",r.waybill||"",r.receivedBy,r.witness,r.notes,r.fingerprint,r.lateEntry?"Yes":"",r.photoSource||"",r.lateReason||"",r.stampedAt?fmtDate(r.stampedAt)+" "+fmtTime(r.stampedAt):"",r.exifTime||"",r.queued?"Waiting to upload":"Saved"].map(q).join(","))];
   const blob=new Blob(["﻿"+lines.join("\r\n")],{type:"text/csv"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`oyingbo-fuel-register-${cur}.csv`;document.body.appendChild(a);a.click();a.remove();
 });
@@ -636,6 +707,8 @@ function daySummary(recs,extra){
   const rcv=[...new Set(recs.map(r=>r.receivedBy).filter(Boolean))],w=[...new Set(recs.map(r=>r.witness).filter(Boolean))];
   if(rcv.length)L.push("Received by: "+rcv.join(", "));
   if(w.length)L.push("Witness: "+w.join(", "));
+  const late=recs.filter(r=>r.lateEntry);
+  if(late.length)L.push(`Late entries: ${late.length} · photos supplied by ${[...new Set(late.map(r=>r.photoSource))].join(", ")} · stamped ${[...new Set(late.map(r=>fmtDate(r.stampedAt)))].join(", ")}`+(late[0].lateReason?` (${late[0].lateReason})`:""));
   L.push(`Photos: ${recs.length}`+(extra?` · ${extra}`:""));
   return L.join("\n");
 }
