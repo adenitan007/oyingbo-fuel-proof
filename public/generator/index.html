@@ -238,6 +238,7 @@ button.primary{background:var(--gen);border-color:var(--gen);color:var(--gen-ink
         <button id="shareBtn" disabled>Send to WhatsApp…</button>
         <button id="dlBtn" disabled>Save to gallery</button>
       </div>
+      <div id="dayBatch" style="border-top:1px solid var(--line);padding-top:16px;margin-top:4px"></div>
     </div>
   </section>
 
@@ -259,6 +260,7 @@ button.primary{background:var(--gen);border-color:var(--gen);color:var(--gen-ink
 
 <dialog id="zoom"><img id="zoomImg" alt="Stamped photo"><button id="zoomClose">Close</button></dialog>
 
+<script src="/batch.js"></script>
 <script>
 const STATIONS=["Iju","Agege","Oyingbo","Mushin","Yaba","Ikeja","Oshodi"];
 const SUPPLIERS=["DAVID SENETOR","HIRCON ENGINEERING","STRONG TOWER"];
@@ -450,6 +452,7 @@ $("f").addEventListener("submit",async e=>{
     let blob;try{blob=await stamp(photoFile,rec)}catch(err){throw new Error("img")}
     if(current)URL.revokeObjectURL(current.url);
     current={blob,url:URL.createObjectURL(blob),rec};
+    if(batch)batch.add(rec,blob);
     $("preview").innerHTML=`<img src="${current.url}" alt="Stamped photo ${esc(id)}">`;
     $("dlBtn").disabled=false;$("shareBtn").disabled=false;
     msg("Saving…");
@@ -563,11 +566,32 @@ window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferred=e;
 $("installBtn").addEventListener("click",async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice.catch(()=>{});deferred=null;$("installTip").hidden=true});
 if(!standalone&&/iphone|ipad/i.test(navigator.userAgent)){$("installTip").hidden=false;$("installTxt").textContent="To install: tap the Share icon in Safari, then “Add to Home Screen”."}
 
+/* ---------- day batch ---------- */
+function daySummary(recs,extra){
+  const days=[...new Set(recs.map(r=>fmtDate(r.capturedAt)))];
+  const by={};recs.forEach(r=>{const x=by[r.station]||(by[r.station]={n:0,l:0});x.n++;x.l+=Number(r.litres||0)});
+  const total=recs.reduce((a,r)=>a+Number(r.litres||0),0);
+  const L=[`Generator diesel · ${days.join(" / ")}`];
+  const sup=[...new Set(recs.map(r=>r.supplier).filter(Boolean))],wb=[...new Set(recs.map(r=>r.waybill).filter(Boolean))];
+  if(sup.length)L.push("Supplier: "+sup.join(", "));
+  if(wb.length)L.push("Waybill: "+wb.join(", "));
+  const order=[...STATIONS.filter(s=>by[s]),...Object.keys(by).filter(s=>!STATIONS.includes(s)).sort()];
+  order.forEach(s=>L.push(`${s}: ${num(by[s].l)} L${by[s].n>1?` (${by[s].n} fills)`:""}`));
+  L.push(`Total: ${num(total)} L · ${order.length} of ${STATIONS.length} stations`);
+  const lg=[...new Set(recs.map(r=>r.loggedBy).filter(Boolean))],w=[...new Set(recs.map(r=>r.witness).filter(Boolean))];
+  if(lg.length)L.push("Logged by: "+lg.join(", "));
+  if(w.length)L.push("Witness: "+w.join(", "));
+  L.push(`Photos: ${recs.length}`+(extra?` · ${extra}`:""));
+  return L.join("\n");
+}
+let batch=null;
+
 /* ---------- start ---------- */
 function start(){
   PIN=ls.get(K.pin,"");
   if(!PIN){$("gate").hidden=false;$("app").hidden=true;$("gName").value=ls.get(K.name,"");return}
   $("gate").hidden=true;$("app").hidden=false;
+  if(!batch&&window.DayBatch)batch=DayBatch.init({dbName:"gen-batch",mount:$("dayBatch"),summarize:daySummary});
   fillDayForm();renderDay();
   const last=ls.get(K.station,"");if(last&&!setChip("station",last)){}
   render();refreshPending();loadRegister();flush();

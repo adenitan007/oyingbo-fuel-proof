@@ -249,6 +249,7 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
         <button id="shareBtn" disabled>Send to WhatsApp…</button>
         <button id="dlBtn" disabled>Save to gallery</button>
       </div>
+      <div id="dayBatch" style="border-top:1px solid var(--line);padding-top:16px;margin-top:4px"></div>
     </div>
   </section>
 
@@ -270,6 +271,7 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
 
 <dialog id="zoom"><img id="zoomImg" alt="Stamped photo"><button id="zoomClose">Close</button></dialog>
 
+<script src="/batch.js"></script>
 <script>
 const STATION="Oyingbo Station";
 const LOCOS=["43010","43040","43184","43304"];
@@ -492,6 +494,7 @@ $("f").addEventListener("submit",async e=>{
     let blob;try{blob=await stamp(photoFile,rec)}catch(err){throw new Error("img")}
     if(current)URL.revokeObjectURL(current.url);
     current={blob,url:URL.createObjectURL(blob),rec};
+    if(batch)batch.add(rec,blob);
     $("preview").innerHTML=`<img src="${current.url}" alt="Stamped photo ${esc(id)}">`;
     $("dlBtn").disabled=false;$("shareBtn").disabled=false;
     msg("Saving…");
@@ -616,6 +619,28 @@ window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferred=e;
 $("installBtn").addEventListener("click",async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice.catch(()=>{});deferred=null;$("installTip").hidden=true});
 if(!standalone&&/iphone|ipad/i.test(navigator.userAgent)){$("installTip").hidden=false;$("installTxt").textContent="To install: tap the Share icon in Safari, then “Add to Home Screen”."}
 
+/* ---------- day batch ---------- */
+function daySummary(recs,extra){
+  const days=[...new Set(recs.map(r=>fmtDate(r.capturedAt)))];
+  const del=recs.filter(r=>!isDec(r)&&!isStart(r)),dec=recs.filter(isDec),st=recs.filter(isStart);
+  const by={};del.forEach(r=>{const x=by[r.loco]||(by[r.loco]={n:0,l:0});x.n++;x.l+=Number(r.litres||0)});
+  const total=del.reduce((a,r)=>a+Number(r.litres||0),0);
+  const L=[`Diesel delivery · ${STATION} · ${days.join(" / ")}`];
+  const sup=[...new Set(del.map(r=>r.supplier).filter(Boolean))],wb=[...new Set(recs.map(r=>r.waybill).filter(Boolean))];
+  if(sup.length)L.push("Supplier: "+sup.join(", "));
+  if(wb.length)L.push("Waybill: "+wb.join(", "));
+  Object.keys(by).sort().forEach(l=>L.push(`Loco ${l}: ${num(by[l].l)} L${by[l].n>1?` (${by[l].n} fills)`:""}`));
+  L.push(`Total delivered: ${num(total)} L`);
+  dec.forEach(r=>L.push(`Decant ${r.fromLoco} → ${r.loco}: ${num(r.litres)} L`));
+  if(st.length)L.push(`00 start readings: ${st.length}`);
+  const rcv=[...new Set(recs.map(r=>r.receivedBy).filter(Boolean))],w=[...new Set(recs.map(r=>r.witness).filter(Boolean))];
+  if(rcv.length)L.push("Received by: "+rcv.join(", "));
+  if(w.length)L.push("Witness: "+w.join(", "));
+  L.push(`Photos: ${recs.length}`+(extra?` · ${extra}`:""));
+  return L.join("\n");
+}
+let batch=null;
+
 /* ---------- start ---------- */
 function start(){
   PIN=ls.get("fdp-pin","");
@@ -623,6 +648,7 @@ function start(){
   // carry the old single-prefs name forward
   if(!ls.get("fdp-name","")){const p=ls.get("fdp-prefs",{});if(p.receivedBy)ls.set("fdp-name",p.receivedBy)}
   $("gate").hidden=true;$("app").hidden=false;
+  if(!batch&&window.DayBatch)batch=DayBatch.init({dbName:"fdp-batch",mount:$("dayBatch"),summarize:daySummary});
   fillDayForm();renderDay();setMode("delivery");render();refreshPending();loadRegister();flush();
 }
 window.addEventListener("online",()=>{setStatus(true,"back online · syncing");flush();loadRegister()});
