@@ -411,14 +411,37 @@ function ensureDay(){
   ls.set("fdp-day",d);renderDay();return d;
 }
 
-function resetPhoto(){$("photo").value="";photoFile=null;$("shotBox").classList.remove("has");$("shotHead").textContent="Take photo";$("shotTxt").textContent=mode==="decant"?"Opens the camera. Get both locomotives or the transfer meter in frame.":"Opens the camera. Get the loco number and the meter reading in frame."}
+function resetPhoto(){$("photo").value="";photoFile=null;$("shotBox").classList.remove("has");$("shotHead").textContent=lateOn?"Upload photos":"Take photo";if(lateOn){$("shotTxt").textContent="Opens your gallery or files. You can choose several photos at once.";return}$("shotTxt").textContent=mode==="decant"?"Opens the camera. Get both locomotives or the transfer meter in frame.":"Opens the camera. Get the loco number and the meter reading in frame."}
+let lateQueue=[],lateIdx=0,lateTotal=0;
+function showPhoto(){
+  if(!photoFile)return resetPhoto();
+  $("shotBox").classList.add("has");
+  if(lateOn){
+    $("shotHead").textContent=lateTotal>1?`Photo ${lateIdx} of ${lateTotal} ready ✓`:"Photo ready ✓";
+    if(window.__lateThumb)URL.revokeObjectURL(window.__lateThumb);
+    const u=window.__lateThumb=URL.createObjectURL(photoFile);
+    $("shotTxt").innerHTML=`<img src="${u}" alt="Photo to stamp" style="display:block;max-height:160px;margin:6px auto;border-radius:4px"><span>${esc(photoFile.name)} · check the loco and litres match this photo. Tap to choose different photos.</span>`;
+  }else{
+    $("shotHead").textContent="Photo ready ✓";
+    $("shotTxt").textContent=`Taken ${fmtDate(photoFile.lastModified)} at ${fmtTime(photoFile.lastModified)} · tap to retake`;
+  }
+  readLatePhoto();
+}
+function nextLatePhoto(){
+  if(!lateOn||!lateQueue.length)return false;
+  photoFile=lateQueue.shift();lateIdx++;
+  $("lateAt").value="";showPhoto();return true;
+}
 $("photo").addEventListener("change",e=>{
   delete $("f").dataset.oldOk;
-  photoFile=e.target.files[0]||null;
-  if(!photoFile)return resetPhoto();
-  $("shotBox").classList.add("has");$("shotHead").textContent="Photo ready ✓";
-  $("shotTxt").textContent=`Taken ${fmtDate(photoFile.lastModified)} at ${fmtTime(photoFile.lastModified)} · tap to retake`;
-  readLatePhoto();
+  const files=[...(e.target.files||[])];
+  lateQueue=[];lateIdx=0;lateTotal=0;
+  if(!files.length){photoFile=null;return resetPhoto()}
+  if(lateOn&&files.length>1){
+    files.sort((a,b)=>a.lastModified-b.lastModified||a.name.localeCompare(b.name));
+    lateTotal=files.length;lateQueue=files;$("lateAt").value="";nextLatePhoto();return;
+  }
+  photoFile=files[0];lateIdx=1;lateTotal=1;showPhoto();
 });
 
 /* ---------- late entry (photos from an earlier day, supplied by someone else) ---------- */
@@ -444,7 +467,11 @@ function exifDate(buf){
 }
 function exifToLocal(d){const m=/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})/.exec(d||"");return m?`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}`:""}
 function setLate(on){
-  lateOn=on;$("lateForm").hidden=!on;$("lateToggle").hidden=on;$("lateBox").classList.toggle("on",on);
+  lateOn=on;
+  const ph=$("photo");
+  if(on){ph.removeAttribute("capture");ph.multiple=true}else{ph.setAttribute("capture","environment");ph.multiple=false;lateQueue=[];lateIdx=0;lateTotal=0}
+  if(!photoFile||!on)resetPhoto();
+  $("lateForm").hidden=!on;$("lateToggle").hidden=on;$("lateBox").classList.toggle("on",on);
   $("goBtn").textContent=on?"Stamp & save late entry":(mode==="decant"?"Stamp & save decant":"Stamp & save");
   if(!on){$("lateExif").textContent="";}
 }
@@ -574,12 +601,13 @@ $("f").addEventListener("submit",async e=>{
     if(pinErr){msg("The station PIN has changed. Sign out and sign in again with the new PIN.","err");return}
     let durable=true;
     if(!saved){durable=await qPut({id,rec,blob});await refreshPending()}
-    resetPhoto();$("decNote").value="";$("truckMeter").value="";$("locoMeter").value="";
+    const more=nextLatePhoto();if(!more)resetPhoto();$("decNote").value="";$("truckMeter").value="";$("locoMeter").value="";
     if(start)setChip("litre",DEL_LITRES[1]);
     if(saved)records.push(rec);
     render();
     const what=dec?`Decant ${fromLoco} → ${loco} (${num(litres)} L)`:start?`${loco} 00 start reading`:`${loco} (${num(litres)} L)`;
-    if(saved)msg(`${what} saved.`,"ok");
+    const left=lateOn&&photoFile?` Next: photo ${lateIdx} of ${lateTotal}. Set its time, loco and litres.`:"";
+    if(saved)msg(`${what} saved.${left}`,"ok");
     else if(durable)msg(`No signal. ${what} is kept on this phone and uploads by itself when signal returns.`,"ok");
     else msg("No connection and this phone can't store it offline. Tap Save to gallery now; keep the app open and it will upload when signal returns.","err");
     if(saved)loadRegister();
